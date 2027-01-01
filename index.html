@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مراجعتي</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#17294f">
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--ink:#17294f;--bg:#eef2fa;--card:#fff;--text:#14181f;--line:#c9d3e8;--btn:#17294f;--on:#fff}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--ink:#b9c9f2;--bg:#0f1626;--card:#19233a;--text:#eef1f8;--line:#33415f;--btn:#b9c9f2;--on:#0f1626}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.8 Tajawal,Tahoma,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+header{display:flex;align-items:center;gap:10px;border-bottom:4px double var(--ink);padding-bottom:8px}
+header img{width:52px;height:52px;border-radius:12px}
+h1{margin:0;color:var(--ink);font-size:28px;flex:1}
+input,textarea,select,button{font:inherit;width:100%;padding:10px 12px;margin:6px 0;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
+button{background:var(--btn);color:var(--on);font-weight:700;border:0;cursor:pointer}
+button.plain{background:none;color:var(--ink);border:1px solid var(--line);width:auto}
+details{background:var(--card);border-radius:10px;border-inline-start:6px solid var(--ink);padding:8px 14px;margin:10px 0}
+summary{cursor:pointer;font-weight:700}
+.body{white-space:pre-wrap;overflow-wrap:anywhere}
+a{color:var(--ink);font-weight:700}
+[hidden]{display:none!important}
+#msg{min-height:1.8em;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<header><img src="icon-192.png" alt=""><h1>مراجعتي</h1><button id="out" class="plain" hidden>خروج</button></header>
+<p id="msg" role="status"></p>
+
+<section id="auth">
+  <input id="user" placeholder="اسم المستخدم (حروف إنجليزية وأرقام)" autocapitalize="none" autocomplete="username" dir="auto">
+  <input id="pass" type="password" placeholder="كلمة السر (6 أحرف على الأقل)" autocomplete="current-password">
+  <button id="login">دخول</button>
+  <button id="signup" class="plain">إنشاء حساب جديد</button>
+</section>
+
+<section id="app" hidden>
+  <details id="admin" hidden>
+    <summary id="formTitle">إضافة درس</summary>
+    <input id="subject" placeholder="المادة، مثل: الرياضيات">
+    <input id="title" placeholder="عنوان الدرس">
+    <textarea id="body" rows="6" placeholder="نص الدرس"></textarea>
+    <input id="video" placeholder="رابط الفيديو (اختياري)" dir="ltr">
+    <button id="save">حفظ الدرس</button>
+  </details>
+  <select id="filter" aria-label="المادة"></select>
+  <p id="count"></p>
+  <div id="list"></div>
+</section>
+</main>
+<script src="supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const say=t=>$('msg').textContent=t;
+let db,lessons=[],done=new Set(),isAdmin=false,editing=null;
+
+function saved(){try{return JSON.parse(localStorage.getItem('m3'))}catch(e){return null}}
+function keep(v){try{v?localStorage.setItem('m3',JSON.stringify(v)):localStorage.removeItem('m3')}catch(e){}}
+function show(inside){$('auth').hidden=inside;$('app').hidden=!inside;$('out').hidden=!inside}
+function fill(c){
+  isAdmin=c.admin;lessons=c.lessons;done=new Set(c.done);
+  $('admin').hidden=!isAdmin;
+  const cur=$('filter').value;
+  $('filter').replaceChildren(new Option('كل المواد',''),...[...new Set(lessons.map(x=>x.subject))].map(s=>new Option(s,s)));
+  $('filter').value=cur;if($('filter').selectedIndex<0)$('filter').value='';
+  show(true);render();
+}
+function offline(){say('أنت دون إنترنت: تعرض الدروس المحفوظة')}
+
+function el(tag,text,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e}
+
+async function enter(register){
+  const u=$('user').value.trim().toLowerCase(),password=$('pass').value;
+  if(!/^[a-z0-9_]{3,20}$/.test(u))return say('اسم المستخدم: من 3 إلى 20 من الحروف الإنجليزية أو الأرقام');
+  say('لحظة…');
+  const cred={email:u+'@moraja3ati.app',password};
+  const {data,error}=register?await db.auth.signUp(cred):await db.auth.signInWithPassword(cred);
+  if(error)return say(register?'تعذر إنشاء الحساب: '+error.message:'تعذر الدخول. تأكد من الاسم وكلمة السر والإنترنت');
+  if(!data.session)return say('على المشرف إيقاف خيار Confirm email في Supabase');
+  $('pass').value='';start();
+}
+
+async function start(){
+  const c=saved();
+  if(c){fill(c);if(!navigator.onLine)return offline()}
+  const {data:{session},error}=await db.auth.getSession();
+  if(!session){
+    if(c&&error)return offline();
+    keep(null);show(false);return say('');
+  }
+  show(true);
+  const [p,l,g]=await Promise.all([
+    db.from('profiles').select('is_admin').eq('id',session.user.id).single(),
+    db.from('lessons').select('*').order('subject').order('id'),
+    db.from('progress').select('lesson_id')]);
+  if(p.error||l.error||g.error)return c?offline():say('تعذر تحميل الدروس. تحقق من الإنترنت ثم أعد فتح الصفحة');
+  const fresh={admin:p.data.is_admin,lessons:l.data,done:g.data.map(x=>x.lesson_id)};
+  keep(fresh);fill(fresh);say('');
+}
+
+function render(){
+  const s=$('filter').value,show=lessons.filter(x=>!s||x.subject===s);
+  $('count').textContent=show.length?`راجعت ${show.filter(x=>done.has(x.id)).length} من ${show.length}`:'لا توجد دروس بعد';
+  $('list').replaceChildren(...show.map(x=>{
+    const d=el('details');
+    d.append(el('summary',`${done.has(x.id)?'✓ ':''}${x.subject}: ${x.title}`),el('div',x.body,'body'));
+    if(/^https:\/\//.test(x.video_url||'')){const a=el('a','شاهد الفيديو');a.href=x.video_url;a.target='_blank';a.rel='noopener';d.append(a)}
+    const b=el('button',done.has(x.id)?'إلغاء علامة المراجعة':'راجعت هذا الدرس');
+    b.onclick=()=>run(done.has(x.id)?db.from('progress').delete().eq('lesson_id',x.id):db.from('progress').insert({lesson_id:x.id}));
+    d.append(b);
+    if(isAdmin){
+      const e=el('button','تعديل','plain'),r=el('button','حذف','plain');
+      e.onclick=()=>{editing=x.id;$('subject').value=x.subject;$('title').value=x.title;$('body').value=x.body;$('video').value=x.video_url||'';$('formTitle').textContent='تعديل الدرس';$('admin').open=true;$('admin').scrollIntoView()};
+      r.onclick=()=>{if(r.dataset.sure)run(db.from('lessons').delete().eq('id',x.id));else{r.dataset.sure=1;r.textContent='اضغط مرة أخرى للحذف'}};
+      d.append(e,r);
+    }
+    return d;
+  }));
+}
+
+async function run(query){const {error}=await query;if(error){say('لم يتم الحفظ: '+error.message);return false}await start();return true}
+
+$('save').onclick=async()=>{
+  const row={subject:$('subject').value.trim(),title:$('title').value.trim(),body:$('body').value,video_url:$('video').value.trim()||null};
+  if(!row.subject||!row.title)return say('اكتب المادة وعنوان الدرس');
+  if(await run(editing?db.from('lessons').update(row).eq('id',editing):db.from('lessons').insert(row))){
+    editing=null;['subject','title','body','video'].forEach(i=>$(i).value='');$('formTitle').textContent='إضافة درس';say('حُفظ الدرس');
+  }
+};
+$('login').onclick=()=>enter(false);
+$('signup').onclick=()=>enter(true);
+$('filter').onchange=render;
+$('out').onclick=async()=>{await db.auth.signOut({scope:'local'});keep(null);location.reload()};
+
+addEventListener('online',()=>db&&start());
+if(!window.supabase)say('تعذر الاتصال. افتح التطبيق مع الإنترنت');
+else if(!SUPABASE_URL||!SUPABASE_KEY)say('قاعدة البيانات غير مربوطة بعد: املأ ملف config.js');
+else{db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);start()}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('service-worker.js');
+</script>
+</body>
+</html>
